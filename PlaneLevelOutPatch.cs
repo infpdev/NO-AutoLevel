@@ -255,9 +255,9 @@
 //   MaxPitchRate   = 0.7f          rad/s rate clamp
 //
 //   StuckGammaMax  = 3 deg         stuck zone upper bound
-//   StuckGammaMin  = 0.05 deg      stuck zone lower bound
+//   StuckGammaMin  = 0.005 deg      stuck zone lower bound
 //   StuckRateMax   = 0.3 deg/s     stuck rate gate
-//   MinStuckStick  = 0.03f         stick floor to break FBW deadzone
+//   MinStuckStick  = 0.02f         stick floor to break FBW deadzone
 //
 //   ScaleSmoothTau = 0.25s         scale smoothing tau
 //
@@ -301,9 +301,9 @@ public static class PlaneFlightAssist
     private const float MaxPitchRate = 0.7f;
 
     private const float StuckGammaMax = 3f * Mathf.Deg2Rad;
-    private const float StuckGammaMin = 0.01f * Mathf.Deg2Rad;
+    private const float StuckGammaMin = 0.005f * Mathf.Deg2Rad;
     private const float StuckRateMax = 0.3f * Mathf.Deg2Rad;
-    private const float MinStuckStick = 0.05f;
+    private const float MinStuckStick = 0.02f;
 
     private const float ScaleSmoothTau = 0.25f; // rate-limits scale, breaks flutter loop
 
