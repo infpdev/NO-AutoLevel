@@ -29,20 +29,20 @@ It doesn't engage when on the ground (below 0.25 m radar altitude).
 
 ## Installation
 
-### Method 1: BepInEx (manual)
-
-1. Install **BepInEx 5** for Nuclear Option.
-2. Download `AutoLevel.dll` from the [latest release](https://github.com/infpdev/NO-AutoLevel/releases/latest/download/AutoLevel.dll).
-3. Drop it into: `<Nuclear Option>\BepInEx\plugins\`
-4. Launch the game.
-
-### Method 2: NOMM (Nuclear Option Mod Manager)
+### Method 1: NOMM (Nuclear Option Mod Manager)
 
 1. Open **NOMM**.
 2. Search for **Auto Level** and click **Install**.
 3. NOMM handles placement and updates automatically.
 
-AutoLevel will be listed in the NOMNOM registry soon, so you can install it directly from there once it's available.
+Recommended for easy installation and automatic updates.
+
+### Method 2: BepInEx (manual)
+
+1. Install **BepInEx 5** for Nuclear Option.
+2. Download `AutoLevel.dll` from the [latest release](https://github.com/infpdev/NO-AutoLevel/releases/latest/download/AutoLevel.dll).
+3. Drop it into: `<Nuclear Option>\BepInEx\plugins\`
+4. Launch the game.
 
 ## Usage
 
