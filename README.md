@@ -6,15 +6,15 @@
 
 A BepInEx plugin for **Nuclear Option** that automatically levels your aircraft (fixed-wing and helicopter) by gently correcting pitch and roll while you fly.
 
-I know there are better autopilot mods out there, but I wanted something simpler for one specific job: flying low while attacking ships. I didn't need waypoints, altitude hold, or course following. I just wanted a wing-leveler I could toggle on while lining up on a target, so I can focus on the attack instead of constantly trimming the nose back to level. So I made this. It does one thing, and it does that one thing well.
+I know there are better autopilot mods out there, but I wanted something simpler for one specific job: flying low while attacking ships. I didn't need waypoints, altitude hold, or course following. I just wanted a wing-leveler I could toggle on while lining up on a target, so I can focus on the attack instead of constantly trimming the nose back to level. So I made this. It started as a wing-leveler, and now it can help you land too.
 
 ---
 
 <p align="center"><b>Video Tutorial</b></p>
 
 <p align="center">
-  <a href="https://youtu.be/wvwVR6SANao">
-    <img src="https://img.youtube.com/vi/wvwVR6SANao/maxresdefault.jpg" width="70%" style="max-width: 800px;" alt="AutoLevel Video Tutorial">
+  <a href="https://youtu.be/D-GPxhzyMX4">
+    <img src="https://img.youtube.com/vi/D-GPxhzyMX4/maxresdefault.jpg" width="70%" style="max-width: 800px;" alt="AutoLevel Video Tutorial">
   </a>
 </p>
 
@@ -22,8 +22,8 @@ I know there are better autopilot mods out there, but I wanted something simpler
 
 When you engage AutoLevel, it levels your aircraft (flight path and wings) and holds it there while you fly.
 
-- **Fixed-wing**: levels the plane smoothly and quickly, no stick chatter. On final approach (gear down, low altitude, near a runway) it switches to a gentle descent so the nose stays slightly up for the flare.
-- **Helicopter**: levels the nose or the flight path depending on your speed. Above 150 km/h it levels the flight path; below that it levels the nose. That way it feels natural whether you're cruising or hovering.
+- **Fixed-wing**: levels the plane quickly and smoothly. With the gear down and lined up with a runway or carrier, it glides you in to land.
+- **Helicopter**: levels the flight path above 150 km/h, and the nose below that.
 
 It doesn't engage when on the ground (below 0.25 m radar altitude).
 
@@ -64,10 +64,10 @@ While active, an **AUTOPILOT** label appears on your HUD.
 
 ### Auto-disengage
 
-The assist disengages and clears the latch when any of these are true:
+The assist disengages and clears the latch when any of these happen:
 
-- Speed below **150 km/h** (planes) or **10 km/h** (helicopter)
-- Radar altitude below **0.25 m** (planes only)
+- Speed drops below **150 km/h** (planes) or **10 km/h** (helicopters)
+- Radar altitude drops below **0.25 m** (planes)
 
 ## Helicopter modes
 
@@ -80,27 +80,21 @@ Helicopters automatically switch between two leveling modes based on airspeed:
 
 This makes the assist feel natural across the whole speed range - path leveling at cruise, nose leveling when hovering or transitioning.
 
-## Fixed-wing modes
+## Landing assist (fixed-wing)
 
-Planes have two leveling modes, switched automatically:
+Engage AutoLevel on approach and it takes over your descent and keeps the wings level. **You still steer**, so line up first.
 
-| Situation | Mode | What it targets |
-|---|---|---|
-| Cruise / normal flight | **LEVEL** | Flight-path angle → 0 |
-| Landing approach | **LANDING** | Vertical speed → -1 m/s |
-
-**When does landing mode trigger?**
-
-The assist looks for four conditions every frame:
+**It starts when:**
 
 - Landing gear is down
-- Radar altitude between 0.25 and 150 m
-- Near an airbase
-- Within 2500 m of a landing runway
+- You're within 200 m above the runway
+- You're lined up with the runway or deck
+- The glide slope to it is between 2° and 6°
+- You're not climbing steeply
 
-When all four are true, the pitch target shifts from "keep the flight path level" to "descend at 1 m/s". The nose ends up slightly up because of natural angle of attack at that descent attitude.
+**On runways** it glides straight in, eases off from 10 m, and touches down at about 1 m/s.
 
-Landing mode is a heuristic. It does not use the game's own "cleared for landing" flag, which requires you to stay inside a straight-in glideslope cone and flips off if you deviate. This means it works for both planes and VTOLs, and doesn't punish you for skipping the textbook approach. The trade-off: a low pass over an airbase with gear down will trigger landing mode even if you aren't actually landing.
+**On carriers** it glides straight onto the deck with no flare, allowing for the ship's movement.
 
 ## Troubleshooting
 
@@ -109,6 +103,9 @@ Make sure your speed is above the minimum (150 km/h fixed-wing, 10 km/h heli).
 
 **Landing mode doesn't trigger**
 Make sure gear is down, you're below 150 m radar altitude, and you're within 2500 m of a runway. Check the log for `[LandingAssistGate] landing approach: ...` or `[LandingAssistGate] landing rejected: <reason>` to see which condition is failing.
+
+**Landing assist doesn't start**
+Check that your gear is down and you're lined up, then try starting farther out and lower. With debug logging on, look for `[LandingAssistGate]` lines in the log: they show why an approach was rejected.
 
 **Debug logging**
 Press **F10** to toggle debug logging on/off. Useful when reporting an issue - include the `[AutoLevel]` lines from `BepInEx\LogOutput.log`.
@@ -137,17 +134,13 @@ AutoLevel/
 
 ## Contributing
 
-The game updates, and when it does, mods break. Every source file in this repo carries a documentation header that lists the exact game classes, fields, and methods that file depends on, plus what happens if any of them are renamed or removed (usually a graceful fallback, sometimes a hard compile error that needs a re-patch).
+Game updates can break mods. Each main source file starts with a short header listing the game classes and members it depends on.
 
-If an update breaks something, here's the workflow:
+If something breaks:
 
-1. Open the file that's misbehaving (for example `PlaneLevelOutPatch.cs` if fixed-wing leveling stops working).
-2. Read its header. Find the "GAME CLASSES THIS FILE DEPENDS ON" section. It points to the specific class, field, or method that file reads.
-3. Decompile `Assembly-CSharp.dll` with **ILSpy** (or any other .NET decompiler) and check whether those members still exist, still have the same names, and still have compatible types.
-4. If something moved, renamed, or was removed, update the dependency list in that file's header and patch the code to match.
-5. Rebuild. If the header is now accurate to the new game version, future breakages will be easier to diagnose.
-
-The "WHY THESE DEPENDENCIES EXIST" sections in each header also explain what happens if each dependency is missing, so you can tell at a glance whether a failure is graceful or a hard crash. If you fix something, please update the header too so the next person has the same map you did.
+1. Open the file that's misbehaving and read the "Check these" list in its header.
+2. Decompile `Assembly-CSharp.dll` (with ILSpy or similar) and see whether those members still exist.
+3. Patch the code, update the header and rebuild.
 
 ## Credits
 
