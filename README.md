@@ -1,10 +1,18 @@
 <p align="center">
   <img src="AutoLevel.png" alt="AutoLevel Icon" width="256" height="256">
 </p>
-
 <h1 align="center">AutoLevel</h1>
 
-A BepInEx plugin for **Nuclear Option** that automatically levels your aircraft (fixed-wing and helicopter) by gently correcting pitch and roll while you fly.
+<p align="start">
+  <a href="https://github.com/infpdev/NO-AutoLevel/releases">
+    <img src="https://img.shields.io/github/v/release/infpdev/NO-AutoLevel?style=for-the-badge" alt="GitHub release">
+  </a>
+  <a href="https://github.com/infpdev/NO-AutoLevel/releases">
+    <img src="https://img.shields.io/github/downloads/infpdev/NO-AutoLevel/total?style=for-the-badge" alt="GitHub downloads">
+  </a>
+</p>
+
+A BepInEx plugin for **Nuclear Option** that automatically levels your aircraft (fixed-wing and helicopter) by gently correcting pitch and roll while you fly, and assists with landing.
 
 I know there are better autopilot mods out there, but I wanted something simpler for one specific job: flying low while attacking ships. I didn't need waypoints, altitude hold, or course following. I just wanted a wing-leveler I could toggle on while lining up on a target, so I can focus on the attack instead of constantly trimming the nose back to level. So I made this. It started as a wing-leveler, and now it can help you land too.
 
@@ -82,19 +90,18 @@ This makes the assist feel natural across the whole speed range - path leveling 
 
 ## Landing assist (fixed-wing)
 
-Engage AutoLevel on approach and it takes over your descent and keeps the wings level. **You still steer**, so line up first.
+Engage AutoLevel on approach and it takes over your descent and keeps the wings level. **You still steer**, so line up first. This will also control your throttle to maintain a gentle glide slope.
+While active, a **LANDING** label appears on your HUD, above the **AUTOPILOT** label.
 
 **It starts when:**
 
 - Landing gear is down
-- You're within 200 m above the runway
+- You're within 500 m above the runway
 - You're lined up with the runway or deck
-- The glide slope to it is between 2° and 6°
-- You're not climbing steeply
 
 **On runways** it glides straight in, eases off from 10 m, and touches down at about 1 m/s.
 
-**On carriers** it glides straight onto the deck with no flare, allowing for the ship's movement.
+**On carriers** it glides straight onto the deck with no flare, since the arresting wires will stop you.
 
 ## Troubleshooting
 
@@ -102,7 +109,7 @@ Engage AutoLevel on approach and it takes over your descent and keeps the wings 
 Make sure your speed is above the minimum (150 km/h fixed-wing, 10 km/h heli).
 
 **Landing mode doesn't trigger**
-Make sure gear is down, you're below 150 m radar altitude, and you're within 2500 m of a runway. Check the log for `[LandingAssistGate] landing approach: ...` or `[LandingAssistGate] landing rejected: <reason>` to see which condition is failing.
+Make sure gear is down, you're below 500 m radar altitude, and you're within 2500 m of a runway. Check the log for `[LandingAssistGate] landing approach: ...` or `[LandingAssistGate] landing rejected: <reason>` to see which condition is failing.
 
 **Landing assist doesn't start**
 Check that your gear is down and you're lined up, then try starting farther out and lower. With debug logging on, look for `[LandingAssistGate]` lines in the log: they show why an approach was rejected.
@@ -124,10 +131,11 @@ AutoLevel/
 │
 ├── Plugin.cs                         # BepInEx entry point, Harmony bootstrap, key handling, F10 debug toggle
 ├── KeyActionPatch.cs                 # Registers AutoLevel Hold/Toggle as Rewired actions in the native controls menu
-├── FlightAssistPatch.cs              # Harmony patch on Aircraft.FilterInputs; routes to plane or heli controller
-├── PlaneLevelOutPatch.cs             # Fixed-wing pitch + roll controller (with landing mode)
-├── HeliLevelOutPatch.cs              # Helicopter pitch + roll controller (PATH above 150 km/h, NOSE below)
+├── FlightAssistOrchestrator.cs       # Harmony patch on Aircraft.FilterInputs; routes to plane or heli controller
+├── PlaneFlightAssist.cs              # Fixed-wing pitch + roll controller (with landing mode)
+├── HeloFlightAssist.cs               # Helicopter pitch + roll controller (PATH above 150 km/h, NOSE below)
 ├── LandingAssistGate.cs              # Detects "aircraft on landing approach" (gear down, low alt, near a runway)
+├── AutoThrottle.cs                   # Adjusts throttle to maintain a gentle glide slope during landing
 ├── HudText.cs                        # On-screen AUTOPILOT label, cloned from the game's Bearing readout
 └── Debug.cs                          # Debug log toggle + Info/Warn/Error wrappers
 ```

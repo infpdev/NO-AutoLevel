@@ -1,7 +1,7 @@
 // ============================================================================
-// HeliLevelOutPatch.cs
+// HeloFlightAssist.cs
 // Helicopter auto-level. Adds a PID correction on top of your stick.
-// Called from PlayerFlightAssistPatch.Prefix for helicopters.
+// Called from FlightAssistPatch.Prefix for helicopters.
 //
 // Extra features:
 //   - Above 150 km/h it levels the flight path; below that it levels the nose.
@@ -23,29 +23,24 @@ using UnityEngine;
 
 public static class HeloFlightAssist
 {
+    // --- Speed thresholds ----------------------------------------------------
+    private const float PathModeSpeedThreshold = 41.67f; // above (150 km/h): level flight path, else nose
+    private const float MinSpeed = 2.8f; // disengages below (10 km/h)
+
+    // --- State ---------------------------------------------------------------
     private static float nextLogTime;
 
-    // Above this speed (m/s) it levels the flight path, below it the nose.
-    // 41.67 = 150 km/h.
-    private const float PathModeSpeedThreshold = 41.67f;
-
-    // Disengages below this speed (m/s). 2.8 = 10 km/h.
-    private const float MinSpeed = 2.8f;
-
-    // --- Read from the helicopter (do not tune) -----------------------------
+    // --- Read from the helicopter (do not tune) ------------------------------
     private static bool cached;
+    private static Aircraft cachedFor;
+    private static bool heloOk;
     private static float gLimit = 3f;
     private static Vector3 maxAngVel = new Vector3(1f, 2f, 2f);
-
     private static PIDFactors attitudePIDFactors;
     private static float sensitivity;
     private static float correctionStrength;
-
     private static PID pitchPID;
     private static PID rollPID;
-
-    private static bool heloOk;
-    private static Aircraft cachedFor;
 
     private static void EnsureCached(Aircraft aircraft)
     {

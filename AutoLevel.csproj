@@ -3,7 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>AutoLevel</AssemblyName>
     <Description>An Ace Combat style flight assist that automatically levels your plane or helicopter, and helps planes make soft landings. Hold 2 to use it briefly, or press Alt+2 to toggle it on or off. Keys can be changed in the game's keybind settings.</Description>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <LangVersion>latest</LangVersion>
     <SystemDriveLetter>$(SystemDrive)</SystemDriveLetter>
     <NoWarn>MSB3277</NoWarn>

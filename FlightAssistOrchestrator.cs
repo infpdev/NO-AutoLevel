@@ -1,5 +1,5 @@
 // ============================================================================
-// PlayerFlightAssistPatch.cs  (class FlightAssistPatch)
+// FlightAssistOrchestrator.cs  (class FlightAssistPatch)
 // Entry point: patches Aircraft.FilterInputs and sends your aircraft to the
 // plane or helicopter controller.
 //
@@ -26,11 +26,13 @@ using Rewired;
 [HarmonyPatch(typeof(Aircraft), nameof(Aircraft.FilterInputs))]
 public static class FlightAssistPatch
 {
+    // --- Reflection ----------------------------------------------------------
     private static readonly FieldInfo IsStallingField = AccessTools.Field(
         typeof(PhysicalAoADisplay),
         "isStalling"
     );
 
+    // True when latched or the key is held
     public static bool FlightAssistHeld()
     {
         if (!ReInput.isReady)
@@ -40,6 +42,7 @@ public static class FlightAssistPatch
         return Plugin.Latched || (player != null && player.GetButton("AutoLevelToggle"));
     }
 
+    // Lets the plane controller disengage in a stall
     public static bool IsStalling(Aircraft aircraft)
     {
         if (IsStallingField == null)

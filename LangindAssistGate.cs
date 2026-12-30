@@ -3,13 +3,13 @@
 // Decides when auto-landing can engage and what sink rate to fly. Called by
 // PlaneFlightAssist, which does the actual flying.
 //
-// Extra features:
-//   - Land runways: straight glide to the aim point, eases off from 10 m, then
-//     holds the touchdown sink rate. Lands from either end.
-//   - Carriers: straight glide to the deck with no flare, corrected for the
-//     ship's movement.
-//   - Engages only with gear down, lined up, and on a 2-6 degree slope. Looser
-//     limits once engaged, so it doesn't flicker.
+// Notes:
+//   - Land runways: glide to the aim point, ease off from 10 m, then hold the
+//     touchdown sink rate. Lands from either end.
+//   - Carriers: glide to the deck with no flare, corrected for the ship's
+//     movement.
+//   - Engages with gear down inside a cone spreading out from the runway start.
+//     If you're too high, it first descends steeply, then flies the normal glide.
 //   - CarrierSink holds the sink rate for BOTH runway types (null = no landing).
 //   - Logs why an approach was accepted or rejected, once a second.
 //
@@ -28,30 +28,59 @@ using UnityEngine;
 
 public static class LandingAssistGate
 {
+    // --- Limits --------------------------------------------------------------
     private const float RelHeightMin = 0.25f;
-    private const float RelHeightMax = 200f;
-
+    private const float RelHeightMax = 500f; // highest it can engage from
     private const float RunwayRangeMax = 5000f; // to the aim point
 
-    // Land approach
-    private const float LandAimPastStart = 0f; // touchdown, metres past the threshold
-    private const float LandMaxSide = 60f;
-    private const float FlareStartHeight = 10f;
-    private const float FlareEndHeight = 5f;
+    // --- Land approach -------------------------------------------------------
+    private const float FlareTargetHeight = 2f; // reach this at the runway start
     private const float TouchdownSink = -1f;
+    private const float FlareLag = 0.7f; // s before the sink starts changing
+    private const float FlareAccel = 1.3f; // m/s², how hard the flare pulls
+    private const float FlareEarlyTime = 0f; // s, moves the whole flare earlier
 
-    // Carrier approach: a straight glide slope to a fixed point on the deck
-    private const float CarrierAimPastStart = 0f; // touchdown, metres past the deck start
-    private const float CarrierMinSlopeDeg = 2f; // engage window
-    private const float CarrierMaxSlopeDeg = 6f;
-    private const float CarrierHoldMaxSlopeDeg = 12f;
-    private const float CarrierMaxSide = 20f;
+    // --- Short strip ---------------------------------------------------------
+    private const float ShortTouchdownSink = -4f;
+    private const float MaxTouchdownFraction = 0.25f; // of the strip length
+    private const float TouchdownTime = 3f; // s past the start at touchdown, from your log
+    private const float ShortDecisionDist = 500f; // don't change mode closer than this
+    private const float SinkEaseRate = 0.75f; // m/s per second, when short changes
+
+    // --- Carrier approach ----------------------------------------------------
+    private const float CarrierAimPastStart = -10f; // touchdown, metres past the deck start
+    private const float CarrierMinSlopeDeg = 2f; // lowest slope that engages (both types)
+    private const float CarrierMaxSlopeDeg = 6f; // above this, needs the steep descent
+    private const float CarrierHoldMaxSlopeDeg = 14f; // drops out above this once engaged
     private const float CarrierFreezeDist = 80f; // keep the last sink rate this close in
+
+    // --- Entry cone from the runway start (both types) -----------------------
+    private const float ConeAngleDeg = 5f; // each side of the centreline, to engage
+    private const float HoldConeAngleDeg = 15f; // once engaged
+    private const float ConeStartWidth = 20f; // metres each side, at the runway start
+    private const float MaxStripAngleDeg = 30f; // track vs runway direction, to engage
+
+    // --- Steep descent when too high (both types) ----------------------------
+    private const float SteepSlopeDeg = 12f; // steepest it will dive
+    private const float SteepGain = 4f; // higher = stays steep longer
+    private const float SteepMinDist = 700f; // must be back on the glide by here
+
+    private const float GlideSlopeDeg = 3.5f; // both types
+
+    // --- State ---------------------------------------------------------------
+    public static bool ShortStrip { get; private set; }
+    public static bool Flaring { get; private set; }
+    private static float touchdownSink; // value in use on the engaged runway
 
     // Sink rate to fly (m/s, negative) on any approach, otherwise null
     public static float? CarrierSink { get; private set; }
+    private static bool flareStarted;
     private static float lastCarrierSink;
+    private static float nextLog;
+    private static Aircraft engagedAircraft;
+    private static Airbase.Runway engagedRunway;
 
+    // --- Carrier deck tracking -----------------------------------------------
     private struct DeckTrack
     {
         public Vector3 Position;
@@ -63,14 +92,11 @@ public static class LandingAssistGate
     private static readonly Dictionary<Airbase.Runway, DeckTrack> decks =
         new Dictionary<Airbase.Runway, DeckTrack>();
 
-    private static float nextLog;
-    private static Aircraft engagedAircraft;
-    private static Airbase.Runway engagedRunway;
-
     public static bool IsLandingApproach(Aircraft aircraft, out float relHeight)
     {
         relHeight = 0f;
         CarrierSink = null;
+        Flaring = false;
         if (aircraft == null)
             return false;
 
@@ -91,6 +117,12 @@ public static class LandingAssistGate
             return Reject("not moving", aircraft);
 
         bool wasEngaged = engagedAircraft == aircraft && engagedRunway != null;
+        if (!wasEngaged)
+        {
+            lastCarrierSink = 0f;
+            flareStarted = false;
+            ShortStrip = false;
+        }
 
         // Details of the closest candidate, for the log
         float bestMiss = float.MaxValue;
@@ -201,87 +233,178 @@ public static class LandingAssistGate
             return false;
         Vector3 dir = strip / length;
 
-        float aimOffset = carrier
-            ? CarrierAimPastStart
-            : Mathf.Min(LandAimPastStart, length * 0.4f);
-        Vector3 aim = start + (end - start).normalized * aimOffset;
-        Vector3 position = aircraft.transform.position;
-        Vector3 toAim = Vector3.ProjectOnPlane(aim - position, Vector3.up);
-        float dist = Vector3.Dot(toAim, dir); // positive = still ahead
-        if (dist > RunwayRangeMax || dist < (carrier ? -20f : -300f))
-            return false;
-
         Vector3 relative = Vector3.ProjectOnPlane(velocity - shipVelocity, Vector3.up);
         float closing = Vector3.Dot(relative, dir);
         if (closing < 10f)
             return false;
 
-        height = position.y - aircraft.definition.spawnOffset.y - aim.y;
-        if (height < RelHeightMin || height > RelHeightMax)
+        // Distance from the strip start to touchdown with the normal flare
+        float? approachSpeed = AutoThrottle.HeldSpeed;
+        float toStart = Vector3
+            .ProjectOnPlane(start - aircraft.transform.position, Vector3.up)
+            .magnitude;
+
+        bool isShort = false;
+        if (!carrier)
+        {
+            if (held && (flareStarted || toStart < ShortDecisionDist))
+                isShort = ShortStrip; // locked for the final part
+            else
+                isShort =
+                    !approachSpeed.HasValue
+                    || Mathf.Max(approachSpeed.Value, closing) * TouchdownTime
+                        > length * MaxTouchdownFraction;
+        }
+
+        float finalSink = isShort ? ShortTouchdownSink : TouchdownSink;
+        if (held && !carrier)
+            finalSink = Mathf.MoveTowards(
+                touchdownSink,
+                finalSink,
+                SinkEaseRate * Time.fixedDeltaTime
+            );
+
+        float glideTan = Mathf.Tan(GlideSlopeDeg * Mathf.Deg2Rad);
+        float aimOffset = CarrierAimPastStart;
+        if (!carrier)
+        {
+            // Put the glide line where the flare has to begin
+            float s = closing * glideTan;
+            float td = -finalSink;
+            float flareHeight =
+                FlareTargetHeight
+                + s * FlareLag
+                + Mathf.Max(s * s - td * td, 0f) / (2f * FlareAccel);
+            float flareTime = FlareLag + Mathf.Max(s - td, 0f) / FlareAccel;
+            aimOffset = flareHeight / glideTan - closing * (flareTime + FlareEarlyTime);
+        }
+
+        Vector3 aim = start + (end - start).normalized * aimOffset;
+        Vector3 position = aircraft.transform.position;
+        Vector3 toAim = Vector3.ProjectOnPlane(aim - position, Vector3.up);
+        float dist = Vector3.Dot(toAim, dir); // positive = still ahead
+        float minDist = carrier ? (held ? -300f : -20f) : (held ? -800f : -300f);
+        if (dist > RunwayRangeMax || dist < minDist)
             return false;
 
-        // Where we cross the aim point sideways if we keep this track
-        Vector3 atAim = relative * (Mathf.Max(dist, 1f) / closing) - toAim;
-        float side = Vector3.ProjectOnPlane(atAim, dir).magnitude;
+        height = position.y - aircraft.definition.spawnOffset.y - aim.y;
+        float minHeight = held ? -3f : RelHeightMin;
+        if (height < minHeight || height > RelHeightMax)
+            return false;
 
-        // On land the glide ends at the flare, short of the aim point
-        float glideHeight = height;
-        float glideDist = dist;
+        // How far we are from the centreline right now
+        float offCentre = Vector3.ProjectOnPlane(toAim, dir).magnitude;
 
-        float slope = Mathf.Atan2(glideHeight, Mathf.Max(glideDist, 1f)) * Mathf.Rad2Deg;
-        bool flaring = held && !carrier && height <= FlareStartHeight;
-        bool closeIn = held && glideDist < CarrierFreezeDist;
+        float slope = Mathf.Atan2(height, Mathf.Max(dist, 1f)) * Mathf.Rad2Deg;
+
+        bool flaring = false;
+        float flareSink = 0f;
+        if (held && !carrier)
+        {
+            // Height we'll have once the plane starts responding
+            float ahead = height - Mathf.Max(-velocity.y, 0f) * FlareLag - FlareTargetHeight;
+            flareSink = -Mathf.Sqrt(finalSink * finalSink + 2f * FlareAccel * Mathf.Max(ahead, 0f));
+            float entrySink = closing * glideTan;
+            // Extra 15% once started, so it doesn't flicker
+            flaring = flareSink > -entrySink * (flareStarted ? 1.15f : 1f);
+
+            // Still high and well down the strip: go around
+            float pastStart = aimOffset - dist;
+            if (height > 10f && pastStart > length * 0.3f)
+            {
+                miss = 1f;
+                info = $"overshot: {pastStart:F0} m past start at {height:F1} m";
+                return false;
+            }
+        }
+        bool closeIn = held && carrier && dist < CarrierFreezeDist;
 
         miss = 0f;
         if (!flaring && !closeIn)
         {
             float minSlope = held ? 0f : CarrierMinSlopeDeg;
-            float maxSlope = held ? CarrierHoldMaxSlopeDeg : CarrierMaxSlopeDeg;
-            float maxSide = carrier ? CarrierMaxSide : LandMaxSide;
-            if (held)
-                maxSide *= 3f;
+            float coneAngle = held ? HoldConeAngleDeg : ConeAngleDeg;
+            float maxOff =
+                ConeStartWidth + Mathf.Max(dist, 0f) * Mathf.Tan(coneAngle * Mathf.Deg2Rad);
             // Degrees are weighted so they compare with metres
-            miss =
-                Mathf.Max(minSlope - slope, 0f) * 100f
-                + Mathf.Max(slope - maxSlope, 0f) * 100f
-                + Mathf.Max(side - maxSide, 0f);
+            miss = Mathf.Max(minSlope - slope, 0f) * 100f + Mathf.Max(offCentre - maxOff, 0f);
+
+            if (held)
+                miss += Mathf.Max(slope - CarrierHoldMaxSlopeDeg, 0f) * 100f;
+            else
+            {
+                miss += Mathf.Max(Vector3.Angle(relative, dir) - MaxStripAngleDeg, 0f) * 100f;
+
+                // Too high for a normal glide: is there room to dive first?
+                if (slope > CarrierMaxSlopeDeg)
+                {
+                    float highest =
+                        SteepMinDist * Mathf.Tan(CarrierMaxSlopeDeg * Mathf.Deg2Rad)
+                        + (dist - SteepMinDist) * Mathf.Tan(SteepSlopeDeg * Mathf.Deg2Rad);
+                    if (dist < SteepMinDist)
+                        miss += (slope - CarrierMaxSlopeDeg) * 100f;
+                    else
+                        miss += Mathf.Max(height - highest, 0f);
+                }
+            }
         }
+
+        // Straight glide to the aim point; steeper only while above the normal range
+        float descent = slope;
+        bool steep = dist > SteepMinDist && slope > GlideSlopeDeg;
+        if (steep)
+            descent = Mathf.Min(SteepSlopeDeg, GlideSlopeDeg + (slope - GlideSlopeDeg) * SteepGain);
 
         if (flaring)
         {
-            // Ease from the glide's sink rate to the touchdown rate
-            sink = FlareSink(height, lastCarrierSink);
+            // Never ask for a steeper sink again once flaring
+            sink = Mathf.Max(flareSink, lastCarrierSink);
         }
         else
         {
-            sink = closeIn ? lastCarrierSink : -closing * glideHeight / Mathf.Max(glideDist, 1f);
+            sink = closeIn ? lastCarrierSink : -closing * Mathf.Tan(descent * Mathf.Deg2Rad);
         }
 
         info =
-            $"dist={dist:F0} m, slope={slope:F1} deg, side={side:F0} m, "
+            $"dist={dist:F0} m, slope={slope:F1} deg, offCentre={offCentre:F0} m, "
             + $"sink={sink:F1} m/s, closing={closing:F0} m/s, "
             + $"shipSpeed={shipVelocity.magnitude:F0} m/s, relHeight={height:F1} m, "
-            + $"flaring={flaring}, held={held}";
+            + $"flaring={flaring}, steep={steep}, held={held}, "
+            + $"short={isShort}, length={length:F0} m";
 
         if (miss > 0f)
             return false;
 
-        // Keep the glide's sink rate while flaring
-        if (!flaring)
-            lastCarrierSink = sink;
+        touchdownSink = finalSink;
+        lastCarrierSink = sink;
+        flareStarted = flaring;
+        Flaring = flaring;
+        ShortStrip = isShort;
+
+        HudTextFeedback.SetCorrecting(steep && slope > GlideSlopeDeg + 0.5f);
         return true;
     }
 
-    private static float FlareSink(float height, float glideSink)
+    public static void Reset()
     {
-        float from = Mathf.Min(glideSink, TouchdownSink);
-        float t = Mathf.InverseLerp(FlareEndHeight, FlareStartHeight, height);
-        return Mathf.Lerp(TouchdownSink, from, t);
+        engagedAircraft = null;
+        engagedRunway = null;
+        flareStarted = false;
+        Flaring = false;
+        CarrierSink = null;
+        ShortStrip = false;
+        lastCarrierSink = 0f;
+        HudTextFeedback.SetCorrecting(false);
     }
 
     private static bool Reject(string reason, Aircraft aircraft)
     {
         engagedRunway = null;
+        flareStarted = false;
+        Flaring = false;
+        ShortStrip = false;
+        lastCarrierSink = 0f;
+        HudTextFeedback.SetCorrecting(false);
         Log($"landing rejected: {reason}", aircraft);
         return false;
     }

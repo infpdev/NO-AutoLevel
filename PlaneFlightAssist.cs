@@ -1,7 +1,7 @@
 // ============================================================================
-// PlaneLevelOutPatch.cs
+// PlaneFlightAssist.cs
 // Fixed-wing auto-level: holds level flight (pitch) and wings level (roll).
-// Called from PlayerFlightAssistPatch.Prefix for non-helicopter aircraft.
+// Called from FlightAssistPatch.Prefix for non-helicopter aircraft.
 //
 // Extra features:
 //   - Landing: when LandingAssistGate publishes a sink rate (gear down on a
@@ -24,69 +24,50 @@
 // nose-DOWN.
 // ============================================================================
 
+using System.Reflection;
 using AutoLevel;
 using HarmonyLib;
 using UnityEngine;
 
 public static class PlaneFlightAssist
 {
+    // --- Tuning --------------------------------------------------------------
+    private const float Tau = 0.45f; // s to close the flight-path error, lower = sharper
+    private const float CoastTime = 2f; // s ahead overshoot is predicted
+    private const float CoastThreshold = 0.0175f; // rad overshoot that releases the stick fully
+    private const float FlareLead = 1f; // s, raise if it still balloons
+    private const float MaxPitchRate = 0.7f; // rad/s
+    private const float ScaleSmoothTau = 0.25f; // s, release smoothing
+    private const float StuckGammaMax = 3f * Mathf.Deg2Rad; // unstick nudge only works below this error
+    private const float StuckGammaMin = 0.005f * Mathf.Deg2Rad; // error small enough to leave alone
+    private const float StuckRateMax = 0.3f * Mathf.Deg2Rad; // nudge only while flight path changes slower
+    private const float MinStuckStick = 0.02f; // nudge size (stick, 0-1)
+    private const float RollGain = 0.025f; // how hard it rolls back to wings level
+    private const float RollDamping = 0.25f; // resists roll speed
+    private const float MinSpeed = 41.67f; // disengages below (150 km/h)
+    private const float MaxClimbForLandingDeg = 5f; // landing ignored while climbing steeper
+    private const float NoseDownStick = 1f; // 1 = full nose-down
+    private const float NoseDownTime = 2f; // s
+
+    // --- State ---------------------------------------------------------------
     private static float nextLogTime;
-
-    private static bool cached;
-    private static float maxPitchAngVel;
-    private static float cornerSpeed;
-    private static Aircraft cachedFor;
-
-    // --- Tuning -------------------------------------------------------------
-    // Seconds to close the flight-path error. Lower = sharper, may overshoot.
-    private const float Tau = 0.45f;
-
-    // How far ahead (s) overshoot is predicted. Higher = eases off earlier.
-    private const float CoastTime = 2f;
-
-    // Predicted overshoot (rad) that releases the stick fully.
-    // Lower = lets go sooner.
-    private const float CoastThreshold = 0.0175f;
-
-    // Fastest pitch rate (rad/s) it will ask for.
-    private const float MaxPitchRate = 0.7f;
-
-    // Smoothing (s) on the release. Higher = less twitch, slower reaction.
-    private const float ScaleSmoothTau = 0.25f;
-
-    // The small "unstick" nudge only works below this error.
-    private const float StuckGammaMax = 3f * Mathf.Deg2Rad;
-
-    // Error small enough to leave alone. Lower = chases 0.0 harder.
-    private const float StuckGammaMin = 0.005f * Mathf.Deg2Rad;
-
-    // Nudge only if the flight path is changing slower than this (per second).
-    private const float StuckRateMax = 0.3f * Mathf.Deg2Rad;
-
-    // Size of the nudge (stick, 0-1). Raise if it stops just short of level.
-    private const float MinStuckStick = 0.02f;
-
-    // How hard it rolls back to wings level.
-    private const float RollGain = 0.025f;
-
-    // Resists roll speed. Raise if the wings rock.
-    private const float RollDamping = 0.25f;
-
-    // Disengages below this speed (m/s). 41.67 = 150 km/h.
-    private const float MinSpeed = 41.67f;
-
-    // Landing is ignored while climbing steeper than this (degrees).
-    private const float MaxClimbForLandingDeg = 5f;
-
-    // --- State (do not tune) ------------------------------------------------
+    private static float noseDownUntil;
+    private static Aircraft noseDownAircraft;
     private static float prevTime;
     private static float prevGamma;
     private static float smoothGammaRate;
     private static float scaleSmoothed = 1f;
     private static bool wasLanding;
 
+    // --- Read from the plane (do not tune) -----------------------------------
+    private static bool cached;
+    private static Aircraft cachedFor;
+    private static float maxPitchAngVel;
+    private static float cornerSpeed;
     private static ControlsFilter.FlyByWire cachedFbw;
-    private static readonly System.Reflection.FieldInfo LimitField = AccessTools.Field(
+
+    // --- Reflection ----------------------------------------------------------
+    private static readonly FieldInfo LimitField = AccessTools.Field(
         typeof(ControlsFilter.FlyByWire),
         "limitFactorSmoothed"
     );
@@ -122,6 +103,18 @@ public static class PlaneFlightAssist
         if (__instance == null || !GameManager.IsLocalAircraft(__instance))
             return;
 
+        AutoThrottle.Enforce(
+            (ControlInputs)AccessTools.Field(typeof(Aircraft), "controlInputs").GetValue(__instance)
+        );
+
+        if (Time.time < noseDownUntil && __instance == noseDownAircraft)
+        {
+            var held = (ControlInputs)
+                AccessTools.Field(typeof(Aircraft), "controlInputs").GetValue(__instance);
+            held.pitch = NoseDownStick;
+            return;
+        }
+
         if (
             !FlightAssistPatch.FlightAssistHeld()
             || __instance.speed < MinSpeed
@@ -130,8 +123,29 @@ public static class PlaneFlightAssist
         )
         {
             HudTextFeedback.SetActive(false);
+            HudTextFeedback.SetLanding(false);
+            HudTextFeedback.SetCorrecting(false);
             Plugin.Latched = false;
             scaleSmoothed = 1f;
+
+            // Touched down while auto-landing (runway or carrier): close the throttle
+            if (wasLanding && __instance.radarAlt < 2f)
+            {
+                var controls = (ControlInputs)
+                    AccessTools.Field(typeof(Aircraft), "controlInputs").GetValue(__instance);
+                AutoThrottle.SetThrottle(controls, 0f);
+                Dbg.Info("[AutoThrottle] touchdown, throttle set to 0");
+            }
+
+            if (wasLanding && LandingAssistGate.ShortStrip && __instance.radarAlt < 0.5f)
+            {
+                noseDownUntil = Time.time + NoseDownTime;
+                noseDownAircraft = __instance;
+            }
+
+            LandingAssistGate.Reset();
+            AutoThrottle.Reset();
+
             wasLanding = false;
             return;
         }
@@ -164,6 +178,8 @@ public static class PlaneFlightAssist
         bool isLanding =
             approach && sink.HasValue && rawGamma <= MaxClimbForLandingDeg * Mathf.Deg2Rad;
 
+        HudTextFeedback.SetLanding(isLanding);
+
         // In landing mode, gamma becomes the error from the wanted descent angle
         if (isLanding)
             gamma -= Mathf.Asin(Mathf.Clamp(sink.Value / speed, -1f, 1f));
@@ -192,6 +208,8 @@ public static class PlaneFlightAssist
         prevTime = Time.fixedTime;
         prevGamma = gamma;
 
+        bool flare = isLanding && LandingAssistGate.Flaring;
+
         float predictedGamma = gamma + gammaRate * CoastTime;
 
         float overshoot = gamma * predictedGamma < 0f ? -Mathf.Sign(gamma) * predictedGamma : 0f;
@@ -203,9 +221,13 @@ public static class PlaneFlightAssist
             targetScale,
             Time.fixedDeltaTime / (ScaleSmoothTau + Time.fixedDeltaTime)
         );
-        float scale = scaleSmoothed;
+        // The flare does its own damping, so the release brake is off there
+        float scale = flare ? 1f : scaleSmoothed;
 
-        float wantedRate = Mathf.Clamp(-gamma / Tau, -MaxPitchRate, MaxPitchRate) * scale;
+        // In the flare, steer on where the flight path is heading
+        float error = flare ? gamma + gammaRate * FlareLead : gamma;
+        float maxRate = isLanding && !flare ? 0.07f : MaxPitchRate; // about 4°/s
+        float wantedRate = Mathf.Clamp(-error / Tau, -maxRate, maxRate) * scale;
 
         float targetRate = -wantedRate;
 
@@ -232,6 +254,11 @@ public static class PlaneFlightAssist
         }
 
         inputs.pitch = stickCmd;
+
+        if (isLanding)
+            AutoThrottle.Update(__instance, inputs, flare);
+        else
+            AutoThrottle.Reset();
 
         Vector3 levelUp = Vector3.ProjectOnPlane(Vector3.up, plane.forward).normalized;
         float rollAngle = Vector3.SignedAngle(plane.up, levelUp, plane.forward);
