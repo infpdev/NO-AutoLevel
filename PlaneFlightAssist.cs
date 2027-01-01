@@ -38,10 +38,12 @@ public static class PlaneFlightAssist
     private const float FlareLead = 1f; // s, raise if it still balloons
     private const float MaxPitchRate = 0.7f; // rad/s
     private const float ScaleSmoothTau = 0.25f; // s, release smoothing
+    private const float TrimGain = 1.2f; // how fast it removes the last bit of error
+    private const float MaxTrimRate = 0.035f; // rad/s (2°/s), limit on that correction
+    private const float StuckGammaMin = 0.005f * Mathf.Deg2Rad; // close enough to level
+    private const float StuckRateMax = 0.1f * Mathf.Deg2Rad; // slower than this counts as stuck
+    private const float StuckDelay = 0.25f; // s stuck before the correction starts
     private const float StuckGammaMax = 3f * Mathf.Deg2Rad; // unstick nudge only works below this error
-    private const float StuckGammaMin = 0.005f * Mathf.Deg2Rad; // error small enough to leave alone
-    private const float StuckRateMax = 0.3f * Mathf.Deg2Rad; // nudge only while flight path changes slower
-    private const float MinStuckStick = 0.02f; // nudge size (stick, 0-1)
     private const float RollGain = 0.025f; // how hard it rolls back to wings level
     private const float RollDamping = 0.25f; // resists roll speed
     private const float MinSpeed = 41.67f; // disengages below (150 km/h)
@@ -55,6 +57,8 @@ public static class PlaneFlightAssist
     private static Aircraft noseDownAircraft;
     private static float prevTime;
     private static float prevGamma;
+    private static float trimRate;
+    private static float stuckTime;
     private static float smoothGammaRate;
     private static float scaleSmoothed = 1f;
     private static bool wasLanding;
@@ -80,6 +84,7 @@ public static class PlaneFlightAssist
         cachedFor = aircraft;
         maxPitchAngVel = 0f;
         scaleSmoothed = 1f;
+        trimRate = 0f;
 
         var filter = (ControlsFilter)
             AccessTools.Field(typeof(Aircraft), "controlsFilter").GetValue(aircraft);
@@ -127,6 +132,7 @@ public static class PlaneFlightAssist
             HudTextFeedback.SetCorrecting(false);
             Plugin.Latched = false;
             scaleSmoothed = 1f;
+            trimRate = 0f;
 
             // Touched down while auto-landing (runway or carrier): close the throttle
             if (wasLanding && __instance.radarAlt < 2f)
@@ -191,6 +197,7 @@ public static class PlaneFlightAssist
             prevGamma = gamma;
             smoothGammaRate = 0f;
             scaleSmoothed = 1f;
+            trimRate = 0f;
         }
         wasLanding = isLanding;
 
@@ -241,17 +248,28 @@ public static class PlaneFlightAssist
         float limit = (float)LimitField.GetValue(cachedFbw);
         float fbwScale = Mathf.Max(Mathf.Lerp(maxPitchAngVel, gRate, limit), 0.05f);
 
-        float stickCmd = Mathf.Clamp(targetRate / fbwScale, -1f, 1f);
-
-        bool nearZero = Mathf.Abs(gamma) < StuckGammaMax;
-        bool notAtZero = Mathf.Abs(gamma) > StuckGammaMin;
-        bool notClosing = Mathf.Abs(gammaRate) < StuckRateMax;
-        if (nearZero && notAtZero && notClosing)
+        if (
+            flare
+            || Mathf.Abs(gamma) > StuckGammaMax
+            || Mathf.Abs(gammaRate) > StuckRateMax
+            || gamma * trimRate < 0f
+        )
         {
-            float correctDir = Mathf.Sign(gamma);
-            if (Mathf.Abs(stickCmd) < MinStuckStick)
-                stickCmd = correctDir * MinStuckStick;
+            trimRate = 0f;
+            stuckTime = 0f;
         }
+        else if (Mathf.Abs(gamma) > StuckGammaMin)
+        {
+            stuckTime += Time.fixedDeltaTime;
+            if (stuckTime > StuckDelay)
+                trimRate = Mathf.Clamp(
+                    trimRate + gamma * TrimGain * Time.fixedDeltaTime,
+                    -MaxTrimRate,
+                    MaxTrimRate
+                );
+        }
+
+        float stickCmd = Mathf.Clamp((targetRate + trimRate) / fbwScale, -1f, 1f);
 
         inputs.pitch = stickCmd;
 
