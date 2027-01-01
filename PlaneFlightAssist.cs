@@ -65,6 +65,7 @@ public static class PlaneFlightAssist
 
     // --- Read from the plane (do not tune) -----------------------------------
     private static bool cached;
+    private static Aircraft lastAircraft;
     private static Aircraft cachedFor;
     private static float maxPitchAngVel;
     private static float cornerSpeed;
@@ -107,6 +108,15 @@ public static class PlaneFlightAssist
     {
         if (__instance == null || !GameManager.IsLocalAircraft(__instance))
             return;
+
+        // New aircraft (respawn, eject or new session): start with the assist off
+        if (__instance != lastAircraft)
+        {
+            lastAircraft = __instance;
+            Plugin.Latched = false;
+            LandingAssistGate.Reset();
+            AutoThrottle.Reset();
+        }
 
         AutoThrottle.Enforce(
             (ControlInputs)AccessTools.Field(typeof(Aircraft), "controlInputs").GetValue(__instance)

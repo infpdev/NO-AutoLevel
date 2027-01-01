@@ -24,6 +24,7 @@
 
 using System.Collections.Generic;
 using AutoLevel;
+using HarmonyLib;
 using UnityEngine;
 
 public static class LandingAssistGate
@@ -53,6 +54,14 @@ public static class LandingAssistGate
     private const float CarrierMaxSlopeDeg = 6f; // above this, needs the steep descent
     private const float CarrierHoldMaxSlopeDeg = 14f; // drops out above this once engaged
     private const float CarrierFreezeDist = 80f; // keep the last sink rate this close in
+
+    private static readonly AccessTools.FieldRef<ArrestorGear, Transform> restCenter =
+        AccessTools.FieldRefAccess<ArrestorGear, Transform>("restCenter");
+    private static ArrestorGear[] wires = [];
+    private static string wireInfo = "";
+    private static float nextWireScan;
+    private const float LineGain = 0.5f; // extra m/s of sink per metre above the line
+    private const float LengthFactor = 0.7f; // plane lengths to aim before wire 1
 
     // --- Entry cone from the runway start (both types) -----------------------
     private const float ConeAngleDeg = 5f; // each side of the centreline, to engage
@@ -266,6 +275,14 @@ public static class LandingAssistGate
 
         float glideTan = Mathf.Tan(GlideSlopeDeg * Mathf.Deg2Rad);
         float aimOffset = CarrierAimPastStart;
+        if (carrier)
+        {
+            Unit ship = runway.Start.GetComponentInParent<Unit>();
+            float? wire = ship != null ? FirstWireDistance(ship, start, dir, length) : null;
+            if (wire.HasValue)
+                aimOffset = wire.Value - aircraft.definition.length * LengthFactor;
+        }
+
         if (!carrier)
         {
             // Put the glide line where the flare has to begin
@@ -360,9 +377,16 @@ public static class LandingAssistGate
             // Never ask for a steeper sink again once flaring
             sink = Mathf.Max(flareSink, lastCarrierSink);
         }
+        else if (carrier && !steep)
+        {
+            // Positive = above the glide line
+            float lineError = height - dist * glideTan;
+            sink = -(closing * glideTan + LineGain * lineError);
+            sink = Mathf.Clamp(sink, -closing * Mathf.Tan(CarrierMaxSlopeDeg * Mathf.Deg2Rad), 0f);
+        }
         else
         {
-            sink = closeIn ? lastCarrierSink : -closing * Mathf.Tan(descent * Mathf.Deg2Rad);
+            sink = -closing * Mathf.Tan(descent * Mathf.Deg2Rad);
         }
 
         info =
@@ -370,7 +394,12 @@ public static class LandingAssistGate
             + $"sink={sink:F1} m/s, closing={closing:F0} m/s, "
             + $"shipSpeed={shipVelocity.magnitude:F0} m/s, relHeight={height:F1} m, "
             + $"flaring={flaring}, steep={steep}, held={held}, "
-            + $"short={isShort}, length={length:F0} m";
+            + $"short={isShort}, length={length:F0} m"
+            + (
+                carrier
+                    ? $", {wireInfo}, aimOffset={aimOffset:F1}, lengthReduced={aircraft.definition.length * LengthFactor:F1}"
+                    : ""
+            );
 
         if (miss > 0f)
             return false;
@@ -381,8 +410,38 @@ public static class LandingAssistGate
         Flaring = flaring;
         ShortStrip = isShort;
 
-        HudTextFeedback.SetCorrecting(steep && slope > GlideSlopeDeg + 0.5f);
+        bool high = steep && slope > GlideSlopeDeg + 0.5f;
+        bool low = carrier && dist > 0f && slope < GlideSlopeDeg - 0.5f;
+        HudTextFeedback.SetCorrecting(high || low);
         return true;
+    }
+
+    // Metres from the strip start to this carrier's first wire, or null if none
+    private static float? FirstWireDistance(Unit carrier, Vector3 start, Vector3 dir, float length)
+    {
+        if (Time.time >= nextWireScan)
+        {
+            wires = Object.FindObjectsByType<ArrestorGear>(FindObjectsSortMode.None);
+            nextWireScan = Time.time + 2f;
+        }
+
+        float first = float.MaxValue;
+        foreach (var wire in wires)
+        {
+            if (wire == null || wire.GetComponentInParent<Unit>() != carrier)
+                continue;
+
+            Vector3 rel = Vector3.ProjectOnPlane(restCenter(wire).position - start, Vector3.up);
+            float along = Vector3.Dot(rel, dir);
+            if (along >= 0f && along <= length && along < first)
+                first = along;
+        }
+
+        wireInfo =
+            first < float.MaxValue
+                ? $"wireDist={first:F1}"
+                : $"no wire matched (ship={carrier.name}, wires={wires.Length})";
+        return first < float.MaxValue ? first : null;
     }
 
     public static void Reset()
