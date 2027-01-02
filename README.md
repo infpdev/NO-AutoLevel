@@ -105,16 +105,16 @@ While active, a **LANDING** label appears on your HUD, above the **AUTOPILOT** l
 
 ## Troubleshooting
 
-**Assist doesn't engage**
+**Assist doesn't engage**<br>
 Make sure your speed is above the minimum (150 km/h fixed-wing, 10 km/h heli).
 
-**Landing mode doesn't trigger**
+**Landing mode doesn't trigger**<br>
 Make sure gear is down, you're below 500 m radar altitude, and you're within 2500 m of a runway. Check the log for `[LandingAssistGate] landing approach: ...` or `[LandingAssistGate] landing rejected: <reason>` to see which condition is failing.
 
-**Landing assist doesn't start**
+**Landing assist doesn't start**<br>
 Check that your gear is down and you're lined up, then try starting farther out and lower. With debug logging on, look for `[LandingAssistGate]` lines in the log: they show why an approach was rejected.
 
-**Debug logging**
+**Debug logging**<br>
 Press **F10** to toggle debug logging on/off. Useful when reporting an issue - include the `[AutoLevel]` lines from `BepInEx\LogOutput.log`.
 
 
